@@ -16,11 +16,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import checks
+from . import checks, report
 from .manifests import ACCOUNT, CLUSTER_BINDINGS, EXPIRES_KEY, LABEL, LABEL_KEY, NAMESPACE, SCOPE_KEY, render
 
 USAGE = """\
-kube-guestpass --context NAME [--ttl MINUTES] [--skip-shell-check] -- COMMAND [ARGS...]
+kube-guestpass --context NAME [--ttl MINUTES] [--report] [--skip-shell-check] -- COMMAND [ARGS...]
        kube-guestpass setup  --context NAME [--namespace NS]... [--print] [--yes]
        kube-guestpass remove --context NAME [--yes]"""
 
@@ -150,14 +150,16 @@ class Session:
 
     poll = 30.0
 
-    def __init__(self, context: str, ttl: int):
-        self.context, self.ttl = context, ttl
+    def __init__(self, context: str, ttl: int, reporting: bool = False):
+        self.context, self.ttl, self.reporting = context, ttl, reporting
         self.admin = Kubectl(context)
         self.name = f"session-{secrets.token_hex(6)}"
         self.dir = Path(tempfile.mkdtemp(prefix="kube-guestpass-"))
         self.kubeconfig = self.dir / "config"
         self.token = self.dir / "token"
         self.expires = datetime.now(UTC)
+        self.bearer = ""
+        self.proxy: report.Proxy | None = None
         self.secret_tried = False
         self.refresh_error: str | None = None
         self._stop = threading.Event()
@@ -187,6 +189,8 @@ class Session:
         }))  # fmt: skip
         self._mint()
         self._verify(scope)
+        if self.proxy:
+            self.proxy.log = report.Log()
         self._refresher.start()
         return f"namespaces {', '.join(scope)}" if scope else "all namespaces"
 
@@ -199,12 +203,19 @@ class Session:
         namespace = context["context"].get("namespace")
         if scope and namespace not in scope:
             namespace = scope[0]
+        cluster, user = source["clusters"][0], {"tokenFile": str(self.token)}
+        if self.reporting:
+            try:
+                self.proxy = report.Proxy(cluster["cluster"], lambda: self.bearer)
+            except ValueError as err:
+                raise Failure(str(err)) from None
+            cluster, user = {"name": cluster["name"], "cluster": {"server": self.proxy.address}}, {}
         config = {
             "apiVersion": "v1", "kind": "Config", "current-context": context["name"],
-            "clusters": [source["clusters"][0]],
-            "users": [{"name": "guest", "user": {"tokenFile": str(self.token)}}],
+            "clusters": [cluster],
+            "users": [{"name": "guest", "user": user}],
             "contexts": [{"name": context["name"], "context": {
-                "cluster": source["clusters"][0]["name"], "user": "guest",
+                "cluster": cluster["name"], "user": "guest",
                 **({"namespace": namespace} if namespace else {}),
             }}],
         }  # fmt: skip
@@ -223,7 +234,9 @@ class Session:
             "create", "token", ACCOUNT, "-n", NAMESPACE, "--duration", f"{self.ttl}m",
             "--bound-object-kind", "Secret", "--bound-object-name", self.name,
         )  # fmt: skip
-        self._write(self.token, token.strip())
+        self.bearer = token.strip()
+        if not self.proxy:
+            self._write(self.token, self.bearer)
         self.expires = deadline
 
     def _keep_fresh(self) -> None:
@@ -283,6 +296,8 @@ class Session:
         self._stop.set()
         if self._refresher.is_alive():
             self._refresher.join(timeout=20)
+        if self.proxy:
+            self.proxy.close()
         shutil.rmtree(self.dir, ignore_errors=True)
         if not self.secret_tried:
             return
@@ -326,7 +341,7 @@ def run(args: argparse.Namespace, command: list[str]) -> int:
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, on_signal)
 
-    session = Session(args.context, args.ttl)
+    session = Session(args.context, args.ttl, args.report)
     try:
         env = {**os.environ, "KUBECONFIG": str(session.kubeconfig), "KUBE_GUESTPASS": args.context}
         with ThreadPoolExecutor() as pool:
@@ -341,6 +356,8 @@ def run(args: argparse.Namespace, command: list[str]) -> int:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, signal.SIG_IGN)
         session.close()
+    if session.proxy:
+        say(session.proxy.log.text(args.context))
     if session.refresh_error:
         say(f"the login could not be renewed during the session: {session.refresh_error}")
     return 128 - code if code < 0 else code
@@ -357,6 +374,8 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     if action == "run":
         parser.add_argument("--ttl", type=int, default=60, metavar="MINUTES",
                             help="token lifetime, renewed while the command runs (default 60, minimum 10)")  # fmt: skip
+        parser.add_argument("--report", action="store_true",
+                            help="when the command exits, show what it read and what was refused")  # fmt: skip
         parser.add_argument("--skip-shell-check", action="store_true",
                             help="start even if your shell profile sets KUBECONFIG")  # fmt: skip
     else:

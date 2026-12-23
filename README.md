@@ -20,7 +20,7 @@ With kube-guestpass the agent gets a login that:
 - **is revoked when the agent exits**
 
 Inside it, `kubectl` and other tools that read `KUBECONFIG` use the new login without any changes. There is no
-server or proxy to run, and nothing to install in the cluster beyond a service account and its read access.
+server to run, and nothing to install in the cluster beyond a service account and its read access.
 
 ## Set up a cluster once
 
@@ -39,6 +39,24 @@ uvx kube-guestpass setup --print
 This creates a `kube-guestpass` namespace and a service account bound to the built-in `view` role. Without
 `--namespace` it can also read nodes, persistent volumes, storage classes and metrics. Undo it all with
 `kube-guestpass remove --context staging`.
+
+## See what the agent did
+
+Add `--report` to get a summary when the command exits:
+
+```
+$ kube-guestpass --context staging --report -- claude
+...
+kube-guestpass: session report for staging, 14m 8s
+  read     42 requests: pods 18, pods/log 12, events 8, deployments 4
+  refused  delete deployments shop/web
+           list secrets in shop
+  changed  nothing
+```
+
+The requests are counted at the connection, not taken from the agent's own logs, so scripts and direct API calls
+made with this login show up too. To do this, kube-guestpass runs a small proxy on your machine for the length of
+the session. The proxy adds the token itself, so the agent never sees it. Nothing is saved to disk.
 
 ## What happens when you run it
 
@@ -63,6 +81,8 @@ This prevents accidents. It is not a sandbox.
   are readable and often contain credentials.
   [mcp-k8s-safe-triage](https://github.com/remusk2/mcp-k8s-safe-triage) redacts many of those before a model
   sees them.
+- **The report covers this login only.** If the agent uses another login it finds on your machine, that is not in
+  the report.
 - **Permissions are checked at the start.** Access added to the service account during a session is not noticed.
 - **Helm** keeps its releases in Secrets, so `helm list` and `helm status` do not work.
 - **Custom resources** are readable only if their operator adds them to the `view` role.
@@ -81,6 +101,7 @@ namespaces.
 |---|---|
 | `--context NAME` | Cluster to use. Required: your current context is never used by default. |
 | `--ttl MINUTES` | Token lifetime, 60 by default. Kubernetes does not allow less than 10. |
+| `--report` | Show what was read and refused when the command exits. Needs an `https` cluster address and no `proxy-url`. |
 | `--skip-shell-check` | Start even if your shell profile sets `KUBECONFIG`. |
 
 The command sees `KUBE_GUESTPASS` set to the context name. If your profile sets `KUBECONFIG`, use it like this:

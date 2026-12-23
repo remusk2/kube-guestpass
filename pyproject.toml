@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kube-guestpass"
-version = "0.1.0"
+version = "0.2.0"
 description = "Run an AI agent with a temporary, read-only login to one Kubernetes cluster instead of your kubeconfig."
 readme = "README.md"
 requires-python = ">=3.11"

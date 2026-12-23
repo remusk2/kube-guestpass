@@ -141,3 +141,22 @@ def test_leaves_a_namespace_it_did_not_make(wide):
     assert "not made by this tool" in tool("remove", "--context", CONTEXT, "--yes").stderr
     assert "not made by this tool" in tool("setup", "--context", CONTEXT, "--yes").stderr
     admin("label", "namespace", "kube-guestpass", "app.kubernetes.io/managed-by=kube-guestpass")
+
+
+def test_report(wide):
+    script = """
+    kubectl config view --raw; ls "$(dirname "$KUBECONFIG")"
+    kubectl get pods -A >/dev/null; kubectl -n shop get configmap settings -o name
+    kubectl -n shop delete configmap settings; kubectl -n shop get secret db
+    kubectl -n kube-system exec ds/kube-proxy -- true
+    kubectl -n kube-system logs ds/kube-proxy --tail=1 >/dev/null && echo logs ok
+    kubectl -n shop get configmap -w --request-timeout=2s >/dev/null
+    """
+    done = tool("--context", CONTEXT, "--report", "--", "sh", "-c", script)
+    print(done.stderr)
+    assert "logs ok" in done.stdout and "configmap/settings" in done.stdout
+    assert "token" not in done.stdout and "http://127.0.0.1:" in done.stdout
+    report = done.stderr[done.stderr.index("session report") :]
+    assert "delete configmaps shop/settings" in report and "get secrets shop/db" in report
+    assert "pods/exec" in report and "changed  nothing" in report
+    assert sessions() == []
