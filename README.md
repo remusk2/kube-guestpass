@@ -6,6 +6,8 @@ Run an AI agent with a temporary, read-only login to one Kubernetes cluster, ins
 uvx kube-guestpass --context staging -- claude
 ```
 
+![A session where reading pods works, deleting a deployment and reading secrets are refused, and the login is gone after exit](https://raw.githubusercontent.com/remusk2/kube-guestpass/main/demo/demo.gif)
+
 Start Claude Code, Codex, Cursor's CLI or an MCP server from your terminal and it gets everything your
 kubeconfig has: every cluster, including production, with your own permissions. One wrong context and it is
 working in the wrong place as you.
